@@ -21,7 +21,9 @@ so GenAI People can time and shape its own ads.
 - `python competitor_tracker.py poll`: fetch active ads from the Meta Ad Library API for every competitor that has a `page_id` in `competitors.json`.
   Needs the environment variable `META_AD_LIBRARY_TOKEN`; without it, it prints a friendly message and exits normally.
   Note: Meta's API does not return ads that run only in India, so use the CSV route for those.
-- `report`: write `report.md` and `suggested_schedule.json` (Step 4)
+- `python competitor_tracker.py report`: write `report.md` and `suggested_schedule.json` (files are only rewritten when the data changed).
+  The suggested schedule only recommends an hour when at least 20 launches were seen in that hour (IST); otherwise it says "not enough data yet".
+  Launch days use Meta's reported start date when the CSV has one; launch hours only come from hourly API polling.
 
 ## Secrets
 The Meta token is only ever stored as the GitHub repository secret `META_AD_LIBRARY_TOKEN`. Never put it in a file.

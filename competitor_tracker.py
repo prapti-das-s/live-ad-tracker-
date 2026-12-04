@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Competitor ad tracker (Python 3.12, standard library only).
 
-Commands: init, import <file.csv>, poll, selftest (more are added step by step).
+Commands: init, import <file.csv>, poll, report, selftest.
 Usage: python competitor_tracker.py init
 """
 import argparse
@@ -11,11 +11,13 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 
 DB_PATH = Path(os.environ.get("TRACKER_DB", "data/tracker.db"))
@@ -265,6 +267,155 @@ def poll():
                   f"returned {c['returned']}, unchanged {c['unchanged']}")
 
 
+# ---------- Report ----------
+
+IST = timedelta(hours=5, minutes=30)  # we show launch days/hours in Indian time
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MIN_LAUNCHES_PER_HOUR = 20  # an hour is only suggested with at least this many observed launches
+DISCLAIMER = ("Launch times are inferred from when this tracker first saw an ad, not from Meta's exact "
+              "publish time. Hourly polling gives roughly one-hour accuracy for API data and day-level "
+              "accuracy for CSV imports.")
+
+
+def parse_date(text):
+    """Read a date from the formats Ad Library exports use. Returns None if unreadable."""
+    text = (text or "").strip()
+    for fmt, size in (("%Y-%m-%d", 10), ("%d/%m/%Y", 10), ("%b %d, %Y", None), ("%B %d, %Y", None),
+                      ("%d %b %Y", None), ("%d %B %Y", None)):
+        try:
+            return datetime.strptime(text[:size] if size else text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def group_creatives(texts):
+    """Group near-duplicate ad texts (80% similar or more). Returns a list of group sizes."""
+    groups = []  # each group: [representative_text, size]
+    for t in texts:
+        norm = re.sub(r"\s+", " ", t.lower()).strip()
+        for g in groups:
+            if norm and SequenceMatcher(None, norm, g[0]).ratio() >= 0.8:
+                g[1] += 1
+                break
+        else:
+            groups.append([norm, 1])
+    return [g[1] for g in groups]
+
+
+def cell(text, limit=70):
+    """Make text safe for a markdown table cell."""
+    text = re.sub(r"\s+", " ", text or "").replace("|", "/").strip()
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def build_report(db, now):
+    """Read the database and return (report_markdown, schedule_dict)."""
+    comps = [r[0] for r in db.execute("SELECT name FROM competitors ORDER BY rowid")]
+    all_days, all_hours = [0] * 7, [0] * 24  # launches across all competitors
+    out = ["# Competitor Ad Report", "", f"Generated: {now.strftime('%Y-%m-%d %H:%M')} UTC", ""]
+    timing = []
+    for name in comps:
+        ads = db.execute("""SELECT ad_id, first_seen, last_seen, is_active, creative_text, headline, link,
+                            start_date_reported, source FROM ads WHERE competitor = ?""", (name,)).fetchall()
+        if not ads:
+            out += [f"## {name}", "", "No ads tracked yet.", ""]
+            timing.append(f"- **{name}**: no data yet.")
+            continue
+        baseline = db.execute("SELECT MIN(taken_at) FROM snapshots WHERE competitor = ?", (name,)).fetchone()[0]
+        weekdays, hours, longevity, rows, skipped = [0] * 7, [0] * 24, [], [], 0
+        for ad_id, first_seen, last_seen, active, text, headline, link, start, source in ads:
+            seen_first = datetime.fromisoformat(first_seen) + IST
+            seen_last = datetime.fromisoformat(last_seen) + IST
+            # Launch day: Meta's reported start date if we have it, else the day we first saw it
+            # (but ads present in our very first snapshot were already running, so skip those).
+            launch_day = parse_date(start)
+            if launch_day is None and first_seen != baseline:
+                launch_day = seen_first.date()
+            if launch_day is None:
+                skipped += 1
+            else:
+                weekdays[launch_day.weekday()] += 1
+            # Launch hour: only for ads our hourly API polling first saw after the baseline.
+            if source == "api" and first_seen != baseline:
+                hours[seen_first.hour] += 1
+            start_day = launch_day or seen_first.date()
+            days = max(0, (seen_last.date() - start_day).days)
+            longevity.append(days)
+            rows.append((days, ad_id, "active" if active else "stopped", headline, text, link))
+        for i in range(7):
+            all_days[i] += weekdays[i]
+        for i in range(24):
+            all_hours[i] += hours[i]
+        sizes = group_creatives([r[4] for r in rows])
+        n_active = sum(1 for a in ads if a[3])
+        out += [f"## {name}", "",
+                f"- Active ads: {n_active}",
+                f"- Ads tracked in total: {len(ads)}",
+                f"- Median ad longevity (days): {statistics.median(longevity):g}",
+                f"- Longest running ad (days): {max(longevity)}",
+                f"- Creative groups: {len(sizes)} (largest group: {max(sizes)} ad{'s' if max(sizes) != 1 else ''})", "",
+                "**Launches by weekday**", "", "| Day | Launches |", "|---|---|"]
+        out += [f"| {WEEKDAYS[i]} | {weekdays[i]} |" for i in range(7)]
+        out += ["", "**Top surviving ads**", "", "| Ad ID | Days running | Status | Headline | Text |", "|---|---|---|---|---|"]
+        for days, ad_id, status, headline, text, link in sorted(rows, key=lambda r: -r[0])[:5]:
+            out.append(f"| {cell(ad_id, 20)} | {days} | {status} | {cell(headline, 40)} | {cell(text)} |")
+        out.append("")
+        top_day = max(range(7), key=lambda i: weekdays[i])
+        line = (f"- **{name}**: most launches on {WEEKDAYS[top_day]} ({weekdays[top_day]} of {sum(weekdays)})"
+                if sum(weekdays) else f"- **{name}**: no launches with a known day yet")
+        line += f"; hour-level launches seen (API only): {sum(hours)}"
+        if skipped:
+            line += f"; {skipped} ads without a start date are not counted"
+        timing.append(line)
+    out += ["## Timing (inferred)", "", DISCLAIMER, "",
+            "Weekday counts use Meta's reported start date when available. Days and hours are in Indian time (IST).", ""]
+    out += timing + ["", "**Launches by hour, all competitors (IST, API data only)**", ""]
+    seen_hours = [f"{h:02d}:00 = {all_hours[h]}" for h in range(24) if all_hours[h]]
+    out += [", ".join(seen_hours) if seen_hours else "No hour-level data yet.", ""]
+
+    # --- suggested schedule for MY ads: copy the days/hours where competitors launch most ---
+    total_hour_launches = sum(all_hours)
+    best_days = [(WEEKDAYS[i], all_days[i]) for i in sorted(range(7), key=lambda i: -all_days[i])[:3] if all_days[i]]
+    good_hours = [h for h in sorted(range(24), key=lambda h: -all_hours[h])[:3] if all_hours[h] >= MIN_LAUNCHES_PER_HOUR]
+    schedule = {
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timezone": "Asia/Kolkata (IST, UTC+5:30)",
+        "min_launches_per_hour": MIN_LAUNCHES_PER_HOUR,
+        "recommended_days": {
+            "status": "ok" if best_days else "not enough data yet",
+            "days": [{"day": d, "launches": n} for d, n in best_days]},
+        "recommended_hours": {
+            "status": "ok" if good_hours else "not enough data yet",
+            "hours_prior": total_hour_launches,  # hour-level launches observed so far
+            "hours": [{"hour": f"{h:02d}:00-{h:02d}:59", "launches": all_hours[h]} for h in good_hours]},
+        "hour_counts": {f"{h:02d}": all_hours[h] for h in range(24) if all_hours[h]},
+    }
+    return "\n".join(out) + "\n", schedule
+
+
+def stamp_free(text):
+    """Remove the 'generated' timestamps so we can tell if anything real changed."""
+    return re.sub(r'^Generated: .*$|"generated_at": ".*"', "", text, flags=re.M)
+
+
+def report(out_dir="."):
+    """Write report.md and suggested_schedule.json into out_dir (only if the content really changed)."""
+    if not DB_PATH.exists():
+        raise SystemExit("No database yet. Run: python competitor_tracker.py init")
+    with sqlite3.connect(DB_PATH) as db:
+        text, schedule = build_report(db, datetime.now(timezone.utc))
+    out = Path(out_dir)
+    new_files = {"report.md": text, "suggested_schedule.json": json.dumps(schedule, indent=2) + "\n"}
+    for filename, content in new_files.items():
+        path = out / filename
+        if path.exists() and stamp_free(path.read_text(encoding="utf-8")) == stamp_free(content):
+            print(f"{path}: no changes")  # keeps the hourly workflow from making empty commits
+        else:
+            path.write_text(content, encoding="utf-8")
+            print(f"{path}: written")
+
+
 # ---------- Self test with sample data ----------
 
 def selftest():
@@ -288,6 +439,18 @@ def selftest():
         db.execute("INSERT OR IGNORE INTO competitors (name, page_id) VALUES ('TestCo', '')")
         c = apply_snapshot(db, "TestCo", [parse_api_ad(fake)], "2026-12-06T10:00:00", "api")
         print("--- API parser test:", parse_api_ad(fake)["platforms"], "|", c)
+        # 22 made-up launches seen at 04:30 UTC (= 10:00 IST) to show the 20-launch rule working
+        base = parse_api_ad(fake)
+        many = [dict(base, ad_id=f"api-{i}", creative_text=f"Different ad text number {i} about topic {i * 7}")
+                for i in range(22)]
+        apply_snapshot(db, "TestCo", [base], "2026-12-07T04:30:00", "api")
+        apply_snapshot(db, "TestCo", [base] + many, "2026-12-08T04:30:00", "api")
+    out_dir = Path(tempfile.mkdtemp())
+    report(out_dir)
+    print("--- suggested_schedule.json")
+    print((out_dir / "suggested_schedule.json").read_text())
+    print("--- report.md (Scaler + TestCo parts, first lines)")
+    print("\n".join((out_dir / "report.md").read_text().splitlines()[:30]))
 
 
 def main():
@@ -299,6 +462,7 @@ def main():
     imp.add_argument("--date", help="snapshot date YYYY-MM-DD (default: date in file name, else today)")
     imp.add_argument("--competitor", help="competitor name if the CSV has no page-name column")
     sub.add_parser("poll", help="fetch active ads from the Meta Ad Library API")
+    sub.add_parser("report", help="write report.md and suggested_schedule.json")
     sub.add_parser("selftest", help="run a tiny test with the files in sample/")
     args = parser.parse_args()
     if args.command == "init":
@@ -307,6 +471,8 @@ def main():
         import_csv(args.file, args.date, args.competitor)
     elif args.command == "poll":
         poll()
+    elif args.command == "report":
+        report()
     elif args.command == "selftest":
         selftest()
 

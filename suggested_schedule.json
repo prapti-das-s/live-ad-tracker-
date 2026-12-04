@@ -1,0 +1,15 @@
+{
+  "generated_at": "2026-12-04T19:05:57Z",
+  "timezone": "Asia/Kolkata (IST, UTC+5:30)",
+  "min_launches_per_hour": 20,
+  "recommended_days": {
+    "status": "not enough data yet",
+    "days": []
+  },
+  "recommended_hours": {
+    "status": "not enough data yet",
+    "hours_prior": 0,
+    "hours": []
+  },
+  "hour_counts": {}
+}
