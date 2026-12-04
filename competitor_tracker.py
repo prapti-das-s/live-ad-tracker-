@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Competitor ad tracker (Python 3.12, standard library only).
 
-Step 1: folder layout + database schema. Commands are added step by step.
+Commands: init, import <file.csv>, selftest (more are added step by step).
 Usage: python competitor_tracker.py init
 """
 import argparse
+import csv
+import hashlib
 import json
+import os
+import re
 import sqlite3
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path("data/tracker.db")
+DB_PATH = Path(os.environ.get("TRACKER_DB", "data/tracker.db"))
 COMPETITORS_FILE = Path("competitors.json")
 
 # One row per competitor.
@@ -67,12 +73,149 @@ def init_db():
     print(f"Database ready at {DB_PATH} with {len(names)} competitors.")
 
 
+# ---------- CSV import (manual route) ----------
+
+# Ad Library exports use different column names; map the common variants.
+COLUMN_VARIANTS = {
+    "ad_id":               ["ad id", "ad_id", "library id", "ad library id", "ad archive id", "id"],
+    "competitor":          ["page name", "competitor", "advertiser", "page", "page_name"],
+    "creative_text":       ["ad creative body", "creative text", "body", "ad text", "text", "primary text"],
+    "headline":            ["headline", "title", "link title", "ad creative link title"],
+    "cta":                 ["cta", "call to action", "cta text", "ad creative link caption"],
+    "link":                ["link", "url", "ad link", "ad snapshot url", "snapshot url", "ad library url"],
+    "platforms":           ["platforms", "publisher platforms", "publisher_platforms", "platform"],
+    "start_date_reported": ["start date", "started running on", "ad delivery start time", "start_date", "start"],
+    "stop_date_reported":  ["end date", "stop date", "ad delivery stop time", "end_date", "stop_date", "end"],
+}
+
+
+def clean_header(h):
+    """Lowercase and strip punctuation so 'Ad Creative Body' matches 'ad_creative_body'."""
+    return re.sub(r"[^a-z0-9]+", " ", h.lower()).strip()
+
+
+def map_row(row):
+    """Turn one CSV row (any column names) into our standard field names."""
+    lookup = {clean_header(k): (v or "").strip() for k, v in row.items() if k}
+    out = {}
+    for field, variants in COLUMN_VARIANTS.items():
+        out[field] = next((lookup[clean_header(v)] for v in variants if lookup.get(clean_header(v))), "")
+    return out
+
+
+def find_competitor(db, name):
+    """Match a name to an existing competitor (ignoring case); add it if new."""
+    for (existing,) in db.execute("SELECT name FROM competitors"):
+        if existing.lower() == name.lower():
+            return existing
+    db.execute("INSERT INTO competitors (name, page_id) VALUES (?, '')", (name,))
+    return name
+
+
+def snapshot_time(path, date_arg):
+    """Snapshot date: --date, else a YYYY-MM-DD in the file name, else now."""
+    text = date_arg or (re.search(r"\d{4}-\d{2}-\d{2}", Path(path).name) or [None])[0]
+    if text:
+        return datetime.fromisoformat(text).strftime("%Y-%m-%dT%H:%M:%S")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def log_event(db, ad_id, event_type, ts):
+    db.execute("INSERT INTO events (ad_id, event_type, timestamp) VALUES (?, ?, ?)", (ad_id, event_type, ts))
+
+
+def apply_snapshot(db, competitor, ads, ts, source):
+    """Compare a list of ads seen NOW with the database and log appeared/stopped/returned."""
+    counts = {"appeared": 0, "stopped": 0, "returned": 0, "unchanged": 0}
+    db.execute("INSERT INTO snapshots (competitor, taken_at, source) VALUES (?, ?, ?)", (competitor, ts, source))
+    seen_ids = set()
+    for ad in ads:
+        seen_ids.add(ad["ad_id"])
+        row = db.execute("SELECT is_active FROM ads WHERE ad_id = ?", (ad["ad_id"],)).fetchone()
+        if row is None:  # never seen before -> appeared
+            db.execute(
+                """INSERT INTO ads (ad_id, competitor, first_seen, last_seen, is_active, creative_text,
+                   headline, cta, link, platforms, start_date_reported, stop_date_reported, source)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ad["ad_id"], competitor, ts, ts, ad["creative_text"], ad["headline"], ad["cta"],
+                 ad["link"], ad["platforms"], ad["start_date_reported"], ad["stop_date_reported"], source))
+            log_event(db, ad["ad_id"], "appeared", ts)
+            counts["appeared"] += 1
+        elif row[0] == 0:  # was stopped, now visible again -> returned
+            db.execute("UPDATE ads SET is_active = 1, last_seen = ? WHERE ad_id = ?", (ts, ad["ad_id"]))
+            log_event(db, ad["ad_id"], "returned", ts)
+            counts["returned"] += 1
+        else:  # still running
+            db.execute("UPDATE ads SET last_seen = ? WHERE ad_id = ?", (ts, ad["ad_id"]))
+            counts["unchanged"] += 1
+    # Active ads that are missing from this snapshot -> stopped
+    active = db.execute("SELECT ad_id FROM ads WHERE competitor = ? AND is_active = 1", (competitor,)).fetchall()
+    for (ad_id,) in active:
+        if ad_id not in seen_ids:
+            db.execute("UPDATE ads SET is_active = 0 WHERE ad_id = ?", (ad_id,))
+            log_event(db, ad_id, "stopped", ts)
+            counts["stopped"] += 1
+    return counts
+
+
+def import_csv(path, date_arg=None, competitor_arg=None):
+    """Read one CSV export and treat it as a dated snapshot."""
+    ts = snapshot_time(path, date_arg)
+    by_competitor = {}  # competitor -> {ad_id: ad}  (dict also skips duplicate rows)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for raw in csv.DictReader(f):
+            ad = map_row(raw)
+            name = competitor_arg or ad["competitor"]
+            if not name:
+                raise SystemExit("No competitor found. Add --competitor \"Name\" or a 'Page name' column.")
+            if not ad["ad_id"]:  # no id in the export: build a stable one from the content
+                key = f"{name}|{ad['creative_text']}|{ad['headline']}|{ad['start_date_reported']}"
+                ad["ad_id"] = "csv-" + hashlib.sha1(key.encode()).hexdigest()[:12]
+            by_competitor.setdefault(name, {}).setdefault(ad["ad_id"], ad)
+    DB_PATH.parent.mkdir(exist_ok=True)
+    with sqlite3.connect(DB_PATH) as db:
+        db.executescript(SCHEMA)
+        for name, ads in by_competitor.items():
+            comp = find_competitor(db, name)
+            c = apply_snapshot(db, comp, list(ads.values()), ts, "csv")
+            print(f"{comp} @ {ts[:10]}: {len(ads)} ads | appeared {c['appeared']}, "
+                  f"stopped {c['stopped']}, returned {c['returned']}, unchanged {c['unchanged']}")
+
+
+# ---------- Self test with sample data ----------
+
+def selftest():
+    """Import 3 sample snapshots into a throwaway database and show the events."""
+    global DB_PATH
+    DB_PATH = Path(tempfile.mkdtemp()) / "test.db"  # your real data/tracker.db is not touched
+    files = sorted(Path("sample").glob("*.csv"))
+    if not files:
+        raise SystemExit("No sample CSVs found in sample/")
+    for f in files:
+        print(f"--- importing {f.name}")
+        import_csv(f)
+    print("--- events log")
+    with sqlite3.connect(DB_PATH) as db:
+        for ad_id, ev, ts in db.execute("SELECT ad_id, event_type, timestamp FROM events ORDER BY id"):
+            print(f"{ts[:10]}  {ev:<9} {ad_id}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Competitor ad tracker")
-    parser.add_argument("command", choices=["init"], help="init = create the database")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help="create the database")
+    imp = sub.add_parser("import", help="import an Ad Library CSV export as a snapshot")
+    imp.add_argument("file", help="path to the CSV file")
+    imp.add_argument("--date", help="snapshot date YYYY-MM-DD (default: date in file name, else today)")
+    imp.add_argument("--competitor", help="competitor name if the CSV has no page-name column")
+    sub.add_parser("selftest", help="run a tiny test with the files in sample/")
     args = parser.parse_args()
     if args.command == "init":
         init_db()
+    elif args.command == "import":
+        import_csv(args.file, args.date, args.competitor)
+    elif args.command == "selftest":
+        selftest()
 
 
 if __name__ == "__main__":

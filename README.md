@@ -6,6 +6,7 @@ so GenAI People can time and shape its own ads.
 ## Folder layout
 - `competitor_tracker.py`: the tracker (Python 3.12, standard library only)
 - `competitors.json`: the competitors we watch
+- `sample/`: sample CSVs for the test
 - `data/tracker.db`: SQLite database (kept in the repo)
 - `imports/`: drop Ad Library CSV exports here (processed ones move to `imports/done/`)
 - `.github/workflows/`: hourly automation (Step 5)
@@ -13,7 +14,10 @@ so GenAI People can time and shape its own ads.
 
 ## Commands (added step by step)
 - `python competitor_tracker.py init`: create the database (available now)
-- `import <file.csv>`: import a manual Ad Library CSV export (Step 2)
+- `python competitor_tracker.py import imports/scaler_2026-12-03.csv`: import an Ad Library CSV export as a dated snapshot.
+  The date comes from the file name (YYYY-MM-DD), or use `--date 2026-12-03`. If the CSV has no page-name column, add `--competitor "Scaler"`.
+  Ads that appear, disappear or come back between snapshots are logged as appeared / stopped / returned.
+- `python competitor_tracker.py selftest`: tiny test using the files in `sample/` (uses a throwaway database, your real data is not touched)
 - `poll`: fetch ads from the Meta Ad Library API (Step 3)
 - `report`: write `report.md` and `suggested_schedule.json` (Step 4)
 
