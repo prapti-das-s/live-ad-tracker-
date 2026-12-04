@@ -1,0 +1,12 @@
+{
+  "competitors": [
+    {"name": "Scaler",           "page_id": ""},
+    {"name": "upGrad",           "page_id": ""},
+    {"name": "Simplilearn",      "page_id": ""},
+    {"name": "Great Learning",   "page_id": ""},
+    {"name": "Intellipaat",      "page_id": ""},
+    {"name": "Emeritus India",   "page_id": ""},
+    {"name": "Learnbay",         "page_id": ""},
+    {"name": "Analytics Vidhya", "page_id": ""}
+  ]
+}
