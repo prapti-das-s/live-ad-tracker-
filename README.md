@@ -18,7 +18,9 @@ so GenAI People can time and shape its own ads.
   The date comes from the file name (YYYY-MM-DD), or use `--date 2026-12-03`. If the CSV has no page-name column, add `--competitor "Scaler"`.
   Ads that appear, disappear or come back between snapshots are logged as appeared / stopped / returned.
 - `python competitor_tracker.py selftest`: tiny test using the files in `sample/` (uses a throwaway database, your real data is not touched)
-- `poll`: fetch ads from the Meta Ad Library API (Step 3)
+- `python competitor_tracker.py poll`: fetch active ads from the Meta Ad Library API for every competitor that has a `page_id` in `competitors.json`.
+  Needs the environment variable `META_AD_LIBRARY_TOKEN`; without it, it prints a friendly message and exits normally.
+  Note: Meta's API does not return ads that run only in India, so use the CSV route for those.
 - `report`: write `report.md` and `suggested_schedule.json` (Step 4)
 
 ## Secrets

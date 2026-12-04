@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Competitor ad tracker (Python 3.12, standard library only).
 
-Commands: init, import <file.csv>, selftest (more are added step by step).
+Commands: init, import <file.csv>, poll, selftest (more are added step by step).
 Usage: python competitor_tracker.py init
 """
 import argparse
@@ -12,6 +12,9 @@ import os
 import re
 import sqlite3
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -182,6 +185,86 @@ def import_csv(path, date_arg=None, competitor_arg=None):
                   f"stopped {c['stopped']}, returned {c['returned']}, unchanged {c['unchanged']}")
 
 
+# ---------- Meta Ad Library API (poll) ----------
+
+API_VERSION = os.environ.get("META_API_VERSION", "v23.0")  # change here if Meta retires this version
+API_FIELDS = ("id,page_name,ad_creative_bodies,ad_creative_link_titles,ad_creative_link_captions,"
+              "ad_delivery_start_time,ad_delivery_stop_time,ad_snapshot_url,publisher_platforms")
+
+
+def first(value):
+    """The API returns lists for text fields; keep the first item."""
+    return value[0] if isinstance(value, list) and value else (value or "")
+
+
+def parse_api_ad(item):
+    """Turn one API result into our standard ad fields."""
+    return {
+        "ad_id": str(item.get("id", "")),
+        "creative_text": first(item.get("ad_creative_bodies")),
+        "headline": first(item.get("ad_creative_link_titles")),
+        "cta": first(item.get("ad_creative_link_captions")),
+        "link": item.get("ad_snapshot_url", ""),
+        "platforms": ";".join(item.get("publisher_platforms") or []),
+        "start_date_reported": item.get("ad_delivery_start_time", ""),
+        "stop_date_reported": item.get("ad_delivery_stop_time", ""),
+    }
+
+
+def fetch_active_ads(page_id, token):
+    """Get all currently active ads of one Facebook page (follows pagination)."""
+    query = urllib.parse.urlencode({
+        "access_token": token, "search_page_ids": page_id, "ad_active_status": "ACTIVE",
+        "ad_reached_countries": '["ALL"]', "fields": API_FIELDS, "limit": 100})
+    url = f"https://graph.facebook.com/{API_VERSION}/ads_archive?{query}"
+    ads = []
+    for _ in range(20):  # safety limit: at most 20 pages
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                data = json.load(resp)
+        except urllib.error.HTTPError as e:
+            # Show Meta's error message only (never the URL, it contains the token)
+            try:
+                msg = json.load(e)["error"]["message"]
+            except Exception:
+                msg = "no details"
+            raise RuntimeError(f"Meta API error {e.code}: {msg}") from None
+        except Exception as e:
+            raise RuntimeError(f"Could not reach Meta API ({type(e).__name__})") from None
+        ads += [parse_api_ad(i) for i in data.get("data", [])]
+        url = data.get("paging", {}).get("next")
+        if not url:
+            return ads
+    raise RuntimeError("Too many result pages; stopped to be safe")
+
+
+def poll():
+    """Check every competitor that has a page_id and log appeared/stopped/returned."""
+    token = os.environ.get("META_AD_LIBRARY_TOKEN", "").strip()
+    if not token:
+        print("No META_AD_LIBRARY_TOKEN set, so the API poll is skipped. "
+              "That is fine: the CSV import route works without a token.")
+        return
+    DB_PATH.parent.mkdir(exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    with sqlite3.connect(DB_PATH) as db:
+        db.executescript(SCHEMA)
+        for name, page_id in db.execute("SELECT name, page_id FROM competitors").fetchall():
+            if not page_id:
+                print(f"{name}: no page_id in competitors.json yet, skipped.")
+                continue
+            try:
+                ads = [a for a in fetch_active_ads(page_id, token) if a["ad_id"]]
+            except RuntimeError as e:
+                # Do NOT update the database on errors, or every ad would look "stopped".
+                print(f"::warning::{name}: {e}. Nothing changed for this competitor.")
+                continue
+            ads = list({a["ad_id"]: a for a in ads}.values())  # drop duplicates
+            c = apply_snapshot(db, name, ads, ts, "api")
+            print(f"{name} @ {ts}: {len(ads)} ads | appeared {c['appeared']}, stopped {c['stopped']}, "
+                  f"returned {c['returned']}, unchanged {c['unchanged']}")
+
+
 # ---------- Self test with sample data ----------
 
 def selftest():
@@ -198,6 +281,13 @@ def selftest():
     with sqlite3.connect(DB_PATH) as db:
         for ad_id, ev, ts in db.execute("SELECT ad_id, event_type, timestamp FROM events ORDER BY id"):
             print(f"{ts[:10]}  {ev:<9} {ad_id}")
+        # Also check the API parser with a made-up API answer (no internet needed)
+        fake = {"id": "9001", "ad_creative_bodies": ["Test body"], "ad_creative_link_titles": ["Test title"],
+                "ad_snapshot_url": "https://example.com/9001", "publisher_platforms": ["facebook", "instagram"],
+                "ad_delivery_start_time": "2026-12-05"}
+        db.execute("INSERT OR IGNORE INTO competitors (name, page_id) VALUES ('TestCo', '')")
+        c = apply_snapshot(db, "TestCo", [parse_api_ad(fake)], "2026-12-06T10:00:00", "api")
+        print("--- API parser test:", parse_api_ad(fake)["platforms"], "|", c)
 
 
 def main():
@@ -208,12 +298,15 @@ def main():
     imp.add_argument("file", help="path to the CSV file")
     imp.add_argument("--date", help="snapshot date YYYY-MM-DD (default: date in file name, else today)")
     imp.add_argument("--competitor", help="competitor name if the CSV has no page-name column")
+    sub.add_parser("poll", help="fetch active ads from the Meta Ad Library API")
     sub.add_parser("selftest", help="run a tiny test with the files in sample/")
     args = parser.parse_args()
     if args.command == "init":
         init_db()
     elif args.command == "import":
         import_csv(args.file, args.date, args.competitor)
+    elif args.command == "poll":
+        poll()
     elif args.command == "selftest":
         selftest()
 
