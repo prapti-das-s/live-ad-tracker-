@@ -72,7 +72,10 @@ def init_db():
         db.executescript(SCHEMA)
         for c in names:
             db.execute(
-                "INSERT OR IGNORE INTO competitors (name, page_id) VALUES (?, ?)",
+                # new competitor: add it; existing one: update page_id when competitors.json has one
+                """INSERT INTO competitors (name, page_id) VALUES (?, ?)
+                   ON CONFLICT(name) DO UPDATE SET page_id = excluded.page_id
+                   WHERE excluded.page_id != ''""",
                 (c["name"], c.get("page_id", "")),
             )
     print(f"Database ready at {DB_PATH} with {len(names)} competitors.")
