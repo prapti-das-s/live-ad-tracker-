@@ -1,0 +1,54 @@
+{
+  "generated_at": "2026-12-05T06:00:00Z",
+  "timezone": "Asia/Kolkata (IST, UTC+5:30)",
+  "min_launches_per_hour": 20,
+  "recommended_days": {
+    "status": "ok",
+    "days": [
+      {
+        "day": "Wed",
+        "launches": 25
+      },
+      {
+        "day": "Mon",
+        "launches": 22
+      },
+      {
+        "day": "Tue",
+        "launches": 19
+      }
+    ]
+  },
+  "recommended_hours": {
+    "status": "ok",
+    "hours_prior": 89,
+    "hours": [
+      {
+        "hour": "10:00-10:59",
+        "launches": 22
+      },
+      {
+        "hour": "19:00-19:59",
+        "launches": 21
+      }
+    ]
+  },
+  "hour_counts": {
+    "00": 3,
+    "02": 4,
+    "03": 4,
+    "10": 22,
+    "11": 7,
+    "12": 4,
+    "13": 1,
+    "14": 5,
+    "15": 2,
+    "17": 3,
+    "18": 3,
+    "19": 21,
+    "20": 1,
+    "21": 4,
+    "22": 2,
+    "23": 3
+  }
+}

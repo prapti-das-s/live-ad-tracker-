@@ -37,3 +37,21 @@ and commits `data/tracker.db`, `report.md` and `suggested_schedule.json` only if
 - To add a CSV: name it like `scaler_2026-12-03.csv` (competitor name + date), then on GitHub use Add file > Upload files into `imports/`. The next hourly run (or a manual run) picks it up.
 - GitHub scheduled runs can be late by several minutes. On free repos, schedules pause after 60 days without repo activity; the hourly commits keep it alive.
 - Hourly use is about 720 of the 2000 free minutes per month.
+
+## Dashboard (dashboard/)
+A plain static site (`index.html`, `style.css`, `app.js`): no frameworks, no build step. It reads `dashboard/data/report.md` and `dashboard/data/suggested_schedule.json`.
+
+**These files contain DUMMY demo data only.** The Vercel site is public to anyone with the URL, even though this repo is private. The workflow never copies the real `report.md` or `suggested_schedule.json` into `dashboard/data/`; the real reports stay in the repo root.
+The page shows a "Demo data" label for as long as it uses the demo files.
+
+### Put it on Vercel (free)
+1. Go to vercel.com and sign in with GitHub.
+2. Click **Add New > Project**.
+3. Pick the `live-ad-tracker-` repo (click Import; allow Vercel access to the repo if asked).
+4. Set **Root Directory** to `dashboard` (click Edit next to it).
+5. Leave everything else as is (no framework, no build command) and click **Deploy**.
+Vercel redeploys on every commit. No `vercel.json` is needed.
+
+### View it on your own computer
+Open a terminal inside the `dashboard` folder, run `python -m http.server`, then open http://localhost:8000.
+(Opening `index.html` by double-click will not work, because browsers block loading the data files that way.)
