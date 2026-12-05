@@ -50,7 +50,9 @@ The page shows a "Demo data" label for as long as it uses the demo files.
 3. Pick the `live-ad-tracker-` repo (click Import; allow Vercel access to the repo if asked).
 4. Set **Root Directory** to `dashboard` (click Edit next to it).
 5. Leave everything else as is (no framework, no build command) and click **Deploy**.
-Vercel redeploys on every commit. No `vercel.json` is needed.
+Vercel redeploys on every commit.
+
+Can't find Root Directory? The repo also has a `vercel.json` that sets the output directory to `dashboard`, so you can deploy with Root Directory left as `./`. Only the `dashboard` folder is published; the real reports in the repo root are not.
 
 ### View it on your own computer
 Open a terminal inside the `dashboard` folder, run `python -m http.server`, then open http://localhost:8000.
