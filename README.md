@@ -27,3 +27,13 @@ so GenAI People can time and shape its own ads.
 
 ## Secrets
 The Meta token is only ever stored as the GitHub repository secret `META_AD_LIBRARY_TOKEN`. Never put it in a file.
+
+## Automation (GitHub Actions)
+`.github/workflows/track.yml` runs every hour (minute 17) and can be started by hand: **Actions tab > Track competitor ads > Run workflow**.
+It polls the API (skipped cleanly with no token), imports any CSV files in `imports/` (then moves them to `imports/done/`), writes the report,
+and commits `data/tracker.db`, `report.md` and `suggested_schedule.json` only if something changed.
+
+- To use the API route, add a repository secret named `META_AD_LIBRARY_TOKEN` (Settings > Secrets and variables > Actions > New repository secret). The CSV route needs no token.
+- To add a CSV: name it like `scaler_2026-12-03.csv` (competitor name + date), then on GitHub use Add file > Upload files into `imports/`. The next hourly run (or a manual run) picks it up.
+- GitHub scheduled runs can be late by several minutes. On free repos, schedules pause after 60 days without repo activity; the hourly commits keep it alive.
+- Hourly use is about 720 of the 2000 free minutes per month.

@@ -1,0 +1,63 @@
+name: Track competitor ads
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # every hour at minute 17 (GitHub may start it a few minutes late)
+  workflow_dispatch:        # lets you start it by hand from the Actions tab
+
+permissions:
+  contents: write           # needed so the job can commit results back to the repo
+
+concurrency:
+  group: track-ads          # runs never overlap
+  cancel-in-progress: false
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Make sure the database exists
+        run: python competitor_tracker.py init
+
+      - name: Poll the Meta Ad Library API (skipped cleanly if the secret is empty)
+        env:
+          META_AD_LIBRARY_TOKEN: ${{ secrets.META_AD_LIBRARY_TOKEN }}
+        run: python competitor_tracker.py poll
+
+      - name: Import new CSV files from imports/
+        run: |
+          mkdir -p imports/done
+          shopt -s nullglob
+          for f in imports/*.csv; do
+            echo "Importing $f"
+            if python competitor_tracker.py import "$f"; then
+              mv "$f" imports/done/
+            else
+              echo "::warning::Could not import $f. It stays in imports/ so you can fix it."
+            fi
+          done
+
+      - name: Write report and suggested schedule
+        run: python competitor_tracker.py report
+
+      - name: Commit changes (only if something changed)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/tracker.db report.md suggested_schedule.json imports
+          if git diff --cached --quiet; then
+            echo "Nothing changed, nothing to commit."
+          else
+            git commit -m "Update tracker data $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git pull --rebase
+            git push
+          fi
