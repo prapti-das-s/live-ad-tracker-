@@ -78,6 +78,11 @@ def init_db():
                    WHERE excluded.page_id != ''""",
                 (c["name"], c.get("page_id", "")),
             )
+        # Drop competitors removed from competitors.json, but only if they have no tracked ads (data is never deleted)
+        keep = [c["name"] for c in names]
+        marks = ",".join("?" * len(keep))
+        db.execute(f"DELETE FROM competitors WHERE name NOT IN ({marks}) "
+                   "AND name NOT IN (SELECT competitor FROM ads)", keep)
     print(f"Database ready at {DB_PATH} with {len(names)} competitors.")
 
 
